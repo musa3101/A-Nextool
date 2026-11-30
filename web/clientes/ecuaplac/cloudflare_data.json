@@ -1,7 +1,7 @@
 {
   "30d": {
     "period": "30d",
-    "periodLabel": "Noviembre 2026 (29 días)",
+    "periodLabel": "Noviembre 2026 (30 días)",
     "totalVisits": 10,
     "uniqueVisitors": 10,
     "pageViews": 10,
@@ -12,7 +12,7 @@
     "trendPercentage": "-88.9%",
     "isPositiveTrend": false,
     "status": "optimal",
-    "updatedAt": "2026-11-29T16:50:15.967Z",
+    "updatedAt": "2026-11-30T20:59:02.608Z",
     "closingInfo": {
       "type": "official_month_close",
       "closedMonth": {
@@ -25,7 +25,7 @@
         "name": "Noviembre 2026",
         "visits": 10,
         "pageViews": 10,
-        "period": "2026-11-01 al 2026-11-29"
+        "period": "2026-11-01 al 2026-11-30"
       }
     }
   },
@@ -42,6 +42,6 @@
     "trendPercentage": "+28.6%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-11-29T16:50:15.967Z"
+    "updatedAt": "2026-11-30T20:59:02.608Z"
   }
 }
