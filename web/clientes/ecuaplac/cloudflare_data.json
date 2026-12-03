@@ -12,7 +12,7 @@
     "trendPercentage": "+15.4%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-02T05:34:13.261Z",
+    "updatedAt": "2026-12-03T10:00:16.272Z",
     "closingInfo": {
       "type": "official_month_close",
       "closedMonth": {
@@ -25,7 +25,7 @@
         "name": "Diciembre 2026",
         "visits": 0,
         "pageViews": 0,
-        "period": "2026-12-01 al 2026-12-02"
+        "period": "2026-12-01 al 2026-12-03"
       }
     }
   },
@@ -42,6 +42,6 @@
     "trendPercentage": "+28.6%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-02T05:34:13.261Z"
+    "updatedAt": "2026-12-03T10:00:16.272Z"
   }
 }
