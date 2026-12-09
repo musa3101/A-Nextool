@@ -1,7 +1,7 @@
 {
   "30d": {
     "period": "30d",
-    "periodLabel": "Diciembre 2026 (8 días)",
+    "periodLabel": "Diciembre 2026 (9 días)",
     "totalVisits": 6,
     "uniqueVisitors": 6,
     "pageViews": 6,
@@ -9,10 +9,10 @@
     "uptime": "100%",
     "edgeHitRatio": "98.2%",
     "leadsCount": 3,
-    "trendPercentage": "+130.0%",
+    "trendPercentage": "+100.0%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-08T20:08:02.254Z",
+    "updatedAt": "2026-12-09T23:14:33.785Z",
     "closingInfo": {
       "type": "monthly_progress",
       "closedMonth": {
@@ -25,7 +25,7 @@
         "name": "Diciembre 2026",
         "visits": 6,
         "pageViews": 6,
-        "period": "2026-12-01 al 2026-12-08"
+        "period": "2026-12-01 al 2026-12-09"
       }
     }
   },
@@ -42,6 +42,6 @@
     "trendPercentage": "+28.6%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-08T20:08:02.254Z"
+    "updatedAt": "2026-12-09T23:14:33.785Z"
   }
 }
