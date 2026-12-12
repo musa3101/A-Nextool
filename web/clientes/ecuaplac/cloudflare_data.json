@@ -12,7 +12,7 @@
     "trendPercentage": "+15.4%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-12T01:18:25.513Z",
+    "updatedAt": "2026-12-12T23:51:29.961Z",
     "closingInfo": {
       "type": "monthly_progress",
       "closedMonth": {
@@ -42,6 +42,6 @@
     "trendPercentage": "+28.6%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-12T01:18:25.513Z"
+    "updatedAt": "2026-12-12T23:51:29.961Z"
   }
 }
