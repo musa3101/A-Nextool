@@ -1,12 +1,16 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { UserSession, UserRole } from '../types';
-import { insforge } from '../lib/insforge';
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import { UserSession } from '../types';
+import { supabase, setAuthPersistence } from '../lib/supabase';
 
 interface AuthContextType {
   session: UserSession;
   isAuthenticated: boolean;
   isLoading: boolean;
-  signInWithEmail: (email: string, password: string, remember?: boolean) => Promise<{ success: boolean; error?: string }>;
+  signInWithEmail: (
+    email: string,
+    password: string,
+    remember?: boolean
+  ) => Promise<{ success: boolean; role?: UserSession['role']; error?: string }>;
   signOut: () => Promise<void>;
   loginAsSuperadmin: () => void;
   loginAsClient: (tenantId: string, clientName: string) => void;
@@ -15,6 +19,7 @@ interface AuthContextType {
 }
 
 const LOCAL_STORAGE_SESSION_KEY = 'nextool_auth_session';
+const SUPERADMIN_EMAILS = ['musaabdul3101@gmail.com', 'mynextbymusa@gmail.com'];
 
 const GUEST_SESSION: UserSession = {
   userId: '',
@@ -25,128 +30,132 @@ const GUEST_SESSION: UserSession = {
   isImpersonating: false,
 };
 
-const DEFAULT_SUPERADMIN: UserSession = {
-  userId: 'usr_musa_admin',
-  name: 'Musa (MYNEXT)',
-  email: 'mynextbymusa@gmail.com',
-  role: 'SUPERADMIN',
-  tenantId: null,
-  isImpersonating: false,
-};
-
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [session, setSession] = useState<UserSession>(() => {
-    try {
-      // 1. Verificar si hay sesión recordada en localStorage
-      const localSaved = localStorage.getItem(LOCAL_STORAGE_SESSION_KEY);
-      if (localSaved) {
-        const parsed = JSON.parse(localSaved);
-        if (parsed?.userId && parsed?.email) return parsed;
-      }
-      // 2. Verificar si hay sesión volátil de la pestaña activa en sessionStorage
-      const sessionSaved = sessionStorage.getItem(LOCAL_STORAGE_SESSION_KEY);
-      if (sessionSaved) {
-        const parsed = JSON.parse(sessionSaved);
-        if (parsed?.userId && parsed?.email) return parsed;
-      }
-    } catch {
-      // Ignorar fallos de lectura
-    }
-    // Estado inicial de invitado (requiere login con Gmail + contraseña)
-    return GUEST_SESSION;
-  });
+async function resolveUserSession(user: { id: string; email?: string; app_metadata?: any }): Promise<UserSession> {
+  const cleanEmail = (user.email || '').trim().toLowerCase();
 
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  let member: any = null;
+  try {
+    const { data: byId } = await supabase
+      .from('tenant_users')
+      .select('id, tenant_id, email, display_name, role')
+      .eq('user_id', user.id)
+      .limit(1);
+    if (byId && byId.length > 0) {
+      member = byId[0];
+    } else if (cleanEmail) {
+      const { data: byEmail } = await supabase
+        .from('tenant_users')
+        .select('id, tenant_id, email, display_name, role')
+        .eq('email', cleanEmail)
+        .limit(1);
+      if (byEmail && byEmail.length > 0) {
+        member = byEmail[0];
+      }
+    }
+  } catch {
+    // Fallback to app_metadata / superadmin allowlist only if user is genuinely authenticated via JWT
+  }
+
+  const normalizedRole = String(member?.role || user.app_metadata?.role || '').toUpperCase();
+  const isSuperAdmin = normalizedRole === 'SUPERADMIN' || SUPERADMIN_EMAILS.includes(cleanEmail);
+
+  if (isSuperAdmin) {
+    return {
+      userId: user.id,
+      name: member?.display_name || 'Musa (SuperAdmin)',
+      email: cleanEmail,
+      role: 'SUPERADMIN',
+      tenantId: null,
+      isImpersonating: false,
+    };
+  }
+
+  return {
+    userId: user.id,
+    name: member?.display_name || 'Gestor de Negocio',
+    email: cleanEmail,
+    role: 'CLIENT_USER',
+    tenantId: member?.tenant_id || null,
+    isImpersonating: false,
+  };
+}
+
+export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [session, setSession] = useState<UserSession>(GUEST_SESSION);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+
   const isAuthenticated = Boolean(session.userId && session.email);
+
+  const syncFromSupabase = useCallback(async () => {
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data?.session?.user) {
+        setSession(GUEST_SESSION);
+        localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+        sessionStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+        return;
+      }
+      const resolved = await resolveUserSession(data.session.user);
+      setSession(resolved);
+    } catch {
+      setSession(GUEST_SESSION);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncFromSupabase();
+
+    const { data: listener } = supabase.auth.onAuthStateChange(async (_event, sbSession) => {
+      if (!sbSession?.user) {
+        setSession(GUEST_SESSION);
+        localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+        sessionStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
+        setIsLoading(false);
+        return;
+      }
+      const resolved = await resolveUserSession(sbSession.user);
+      setSession(resolved);
+      setIsLoading(false);
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, [syncFromSupabase]);
 
   const signInWithEmail = async (
     email: string,
     password: string,
     remember = true
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{ success: boolean; role?: UserSession['role']; error?: string }> => {
     setIsLoading(true);
     const cleanEmail = email.trim().toLowerCase();
 
     try {
-      // 1. Intentar inicio de sesión en InsForge Auth
-      let authRes = await insforge.auth.signInWithPassword({
+      setAuthPersistence(remember);
+
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
         password,
       });
 
-      // Si no existe el usuario (primer acceso del gestor), lo registramos automáticamente
-      if (authRes.error) {
-        const signUpRes = await insforge.auth.signUp({
-          email: cleanEmail,
-          password,
-        });
-
-        if (!signUpRes.error) {
-          authRes = await insforge.auth.signInWithPassword({
-            email: cleanEmail,
-            password,
-          });
-        }
-      }
-
-      // 2. Comprobar permisos en la tabla tenant_users
-      const { data: memberData } = await insforge.database
-        .from('tenant_users')
-        .select('*')
-        .eq('email', cleanEmail)
-        .limit(1);
-
-      const member = memberData && memberData.length > 0 ? memberData[0] : null;
-
-      // Si es Musa (Superadmin)
-      if (
-        cleanEmail === 'musaabdul3101@gmail.com' ||
-        cleanEmail === 'mynextbymusa@gmail.com' ||
-        member?.role === 'superadmin'
-      ) {
-        const newSession: UserSession = {
-          userId: authRes.data?.user?.id || 'usr_musa_admin',
-          name: member?.display_name || 'Musa (Superadmin)',
-          email: cleanEmail,
-          role: 'SUPERADMIN',
-          tenantId: null,
-          isImpersonating: false,
+      if (error || !data?.session || !data?.user) {
+        return {
+          success: false,
+          error: error?.message || 'Credenciales incorrectas. Verifica tu email y contraseña.',
         };
-        setSession(newSession);
-        if (remember) {
-          localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(newSession));
-          sessionStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
-        } else {
-          sessionStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(newSession));
-          localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
-        }
-        return { success: true };
       }
 
-      // Si es un dueño de negocio (ej. José de Ecuaplac)
-      const newSession: UserSession = {
-        userId: authRes.data?.user?.id || member?.id || `usr_${cleanEmail.split('@')[0]}`,
-        name: member?.display_name || 'Gestor de Negocio',
-        email: cleanEmail,
-        role: 'CLIENT_USER',
-        tenantId: member?.tenant_id || '0bc42bdf-6929-4c06-8667-1fd646288513',
-        isImpersonating: false,
-      };
-
+      const newSession = await resolveUserSession(data.user);
       setSession(newSession);
-      if (remember) {
-        localStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(newSession));
-        sessionStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
-      } else {
-        sessionStorage.setItem(LOCAL_STORAGE_SESSION_KEY, JSON.stringify(newSession));
-        localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
-      }
-      return { success: true };
+      return { success: true, role: newSession.role };
     } catch (err: any) {
-      console.error('Error en autenticación InsForge:', err);
-      return { success: false, error: err.message || 'Error al autenticar' };
+      console.error('Error en autenticación Supabase:', err);
+      return { success: false, error: err?.message || 'Error al autenticar' };
     } finally {
       setIsLoading(false);
     }
@@ -154,7 +163,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const signOut = async () => {
     try {
-      await insforge.auth.signOut();
+      await supabase.auth.signOut();
     } catch {
       // Ignorar fallo de red en logout
     }
@@ -162,37 +171,37 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     localStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
     sessionStorage.removeItem(LOCAL_STORAGE_SESSION_KEY);
     localStorage.removeItem('nextool_saved_email');
+    localStorage.removeItem('musa_mnx_auth_state');
     localStorage.setItem('nextool_remember_me', 'false');
   };
 
+  // Helpers legacy deshabilitados para impedir bypass sin JWT
   const loginAsSuperadmin = () => {
-    setSession(DEFAULT_SUPERADMIN);
+    console.warn('loginAsSuperadmin deshabilitado: usa Supabase Auth real.');
   };
 
-  const loginAsClient = (tenantId: string, clientName: string) => {
-    setSession({
-      userId: `usr_${tenantId}`,
-      name: clientName,
-      email: `admin@${tenantId}.es`,
-      role: 'CLIENT_USER',
-      tenantId,
-      isImpersonating: false,
-    });
+  const loginAsClient = (_tenantId: string, _clientName: string) => {
+    console.warn('loginAsClient deshabilitado: usa Supabase Auth real.');
   };
 
   const startImpersonation = (tenantId: string, clientName: string) => {
+    if (!isAuthenticated || session.role !== 'SUPERADMIN') return;
     setSession({
-      userId: 'usr_musa_admin',
+      ...session,
       name: `Musa (Viendo como ${clientName})`,
-      email: 'mynextbymusa@gmail.com',
-      role: 'SUPERADMIN',
       tenantId,
       isImpersonating: true,
     });
   };
 
   const stopImpersonation = () => {
-    setSession(DEFAULT_SUPERADMIN);
+    if (!isAuthenticated || session.role !== 'SUPERADMIN') return;
+    setSession({
+      ...session,
+      name: 'Musa (SuperAdmin)',
+      tenantId: null,
+      isImpersonating: false,
+    });
   };
 
   return (

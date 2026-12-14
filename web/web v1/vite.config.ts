@@ -13,7 +13,7 @@ export default defineConfig({
       'react': path.resolve(__dirname, './node_modules/react'),
       'react-dom': path.resolve(__dirname, './node_modules/react-dom'),
       'react-router-dom': path.resolve(__dirname, './node_modules/react-router-dom'),
-      '@insforge/sdk': path.resolve(__dirname, './node_modules/@insforge/sdk'),
+      '@supabase/supabase-js': path.resolve(__dirname, './node_modules/@supabase/supabase-js'),
       'framer-motion': path.resolve(__dirname, './node_modules/framer-motion'),
     },
     dedupe: ['react', 'react-dom', 'lucide-react', 'framer-motion'],

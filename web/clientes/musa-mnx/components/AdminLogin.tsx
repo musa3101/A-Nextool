@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Eye, EyeOff, Loader2, ShieldCheck, Sparkles, AlertCircle, Lock, Mail, ArrowRight, Zap } from 'lucide-react';
 import { musaConnector } from '../conector';
+import { useAuth } from '@/context/AuthContext';
 
 interface AdminLoginProps {
   onLoginSuccess: () => void;
@@ -74,8 +75,9 @@ function CosmicStarCanvas() {
 }
 
 export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
+  const { signInWithEmail, signOut } = useAuth();
   const [email, setEmail] = useState('mynextbymusa@gmail.com');
-  const [password, setPassword] = useState('admin');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
@@ -98,9 +100,12 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
     setIsLoading(true);
 
     try {
-      const res = await musaConnector.login(email.trim(), password.trim(), rememberMe);
-      if (res.success) {
+      const res = await signInWithEmail(email.trim(), password, rememberMe);
+      if (res.success && res.role === 'SUPERADMIN') {
         onLoginSuccess();
+      } else if (res.success && res.role !== 'SUPERADMIN') {
+        await signOut();
+        setErrorMessage('Acceso denegado: esta consola es exclusiva para SuperAdmin.');
       } else {
         setErrorMessage(res.error || 'Credenciales incorrectas');
       }
@@ -109,12 +114,6 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const fillQuickAccess = () => {
-    setEmail('mynextbymusa@gmail.com');
-    setPassword('admin');
-    setRememberMe(true);
   };
 
   return (
@@ -296,17 +295,6 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
               )}
             </button>
           </form>
-
-          {/* Quick Superadmin Access Pill */}
-          <div className="pt-2 border-t border-white/[0.06] text-center">
-            <button
-              type="button"
-              onClick={fillQuickAccess}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] text-slate-400 hover:text-white transition-all cursor-pointer font-mono"
-            >
-              <Zap className="w-3 h-3 text-[#C5A059]" /> Autocompletar Superadmin (Musa)
-            </button>
-          </div>
         </motion.div>
       </div>
 

@@ -175,7 +175,7 @@ export const BackendAuditInteractiveLogs: React.FC<BackendAuditInteractiveLogsPr
       if (level === 'success') tags.push('creación');
       if (level === 'warning') tags.push('mutación');
       tags.push('inmutable');
-      tags.push('insforge');
+      tags.push('supabase-mynext');
 
       const userEmail = raw.user_email || 'ecuaplacbyjyg@gmail.com';
       let userName = 'José (Titular)';

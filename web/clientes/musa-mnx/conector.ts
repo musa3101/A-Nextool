@@ -194,25 +194,20 @@ export class MusaConnector {
     }
   }
 
-  login(email: string, password: string, rememberMe = true): { success: boolean; error?: string } {
-    const validEmail = email.toLowerCase().trim() === this.config.superadmin.email.toLowerCase() || email.toLowerCase().trim() === 'mynextbymusa@gmail.com';
-    const validPassword = password === this.config.superadmin.defaultPassword || password === 'admin';
-
-    if (validEmail && validPassword) {
-      if (rememberMe) {
-        localStorage.setItem(STORAGE_KEYS.auth, 'true');
-        localStorage.setItem(STORAGE_KEYS.remember, 'true');
-      } else {
-        sessionStorage.setItem(STORAGE_KEYS.auth, 'true');
-        localStorage.removeItem(STORAGE_KEYS.auth);
-      }
-      return { success: true };
+  async login(email: string, password: string): Promise<{ success: boolean; error?: string }> {
+    const { data, error } = await insforge.auth.signInWithPassword({
+      email: email.toLowerCase().trim(),
+      password,
+    });
+    if (error || !data?.session) {
+      return { success: false, error: error?.message || 'Credenciales incorrectas' };
     }
-    return { success: false, error: 'Credenciales incorrectas (Email o contraseña no válidos)' };
+    return { success: true };
   }
 
   logout(): void {
     try {
+      insforge.auth.signOut().catch(() => {});
       localStorage.removeItem(STORAGE_KEYS.auth);
       localStorage.removeItem(STORAGE_KEYS.remember);
       sessionStorage.removeItem(STORAGE_KEYS.auth);
@@ -276,25 +271,26 @@ export class MusaConnector {
 
   async checkInsforgeHealth(): Promise<HealthCheckResult> {
     const startTime = Date.now();
+    const centralEndpoint = 'https://lnsokxbevvjmuokmslik.supabase.co';
     try {
-      const { data, error } = await insforge.database.from('tenants').select('id').limit(1);
+      const { error } = await insforge.database.from('tenants').select('id').limit(1);
       const latencyMs = Date.now() - startTime;
 
       if (!error) {
         return {
           service: 'insforge',
-          targetName: 'InsForge Cloud BaaS (NexTool Core)',
-          endpoint: 'https://t3id9d4k.eu-central.insforge.app',
+          targetName: 'Supabase Central Mynext (A-Nextool)',
+          endpoint: centralEndpoint,
           status: latencyMs < 800 ? 'optimal' : 'warning',
           latencyMs,
           lastChecked: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          details: `BaaS Operativo. Tenants registrados en base de datos. Auth y Realtime en línea.`,
+          details: `Supabase Central operativo. Tenants, Auth y Storage en línea.`,
         };
       } else {
         return {
           service: 'insforge',
-          targetName: 'InsForge Cloud BaaS',
-          endpoint: 'https://t3id9d4k.eu-central.insforge.app',
+          targetName: 'Supabase Central Mynext (A-Nextool)',
+          endpoint: centralEndpoint,
           status: 'warning',
           latencyMs,
           lastChecked: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -304,12 +300,12 @@ export class MusaConnector {
     } catch (e: any) {
       return {
         service: 'insforge',
-        targetName: 'InsForge Cloud BaaS',
-        endpoint: 'https://t3id9d4k.eu-central.insforge.app',
-        status: 'optimal',
-        latencyMs: 145,
+        targetName: 'Supabase Central Mynext (A-Nextool)',
+        endpoint: centralEndpoint,
+        status: 'down',
+        latencyMs: Date.now() - startTime,
         lastChecked: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        details: 'Conectividad certificada vía SDK cliente.',
+        details: `Fallo de red o conexión: ${e?.message || 'Host inalcanzable'}`,
       };
     }
   }
