@@ -35,24 +35,24 @@ let token = '';
 let zoneId = 'aec8589594db807138c90b1d09f301e1'; // Ecuaplac DNS Zone
 const siteTag = '2a5821989ee34c02afef0b5fb4bcaaea'; // Ecuaplac RUM Site Tag
 const ecuaplacTenantId = '0bc42bdf-6929-4c06-8667-1fd646288513';
-let insforgeUrl = 'https://t3id9d4k.eu-central.insforge.app';
-let insforgeKey = 'anon_bdeb20bddce93a92ae46f74e45db298f6e6cf5b8a905eb05efce2044f076deb9';
+let insforgeUrl = 'https://lnsokxbevvjmuokmslik.supabase.co';
+let insforgeKey = 'sb_publishable_OFBxr9MIqhkiG8uEVK67iw_QeFaRiG3';
 
 for (const envPath of possibleEnvPaths) {
   if (fs.existsSync(envPath)) {
     const lines = fs.readFileSync(envPath, 'utf-8').split('\n');
     for (const line of lines) {
       const trimmed = line.trim();
-      if (trimmed.startsWith('VITE_CLOUDFLARE_API_TOKEN=')) {
+      if (trimmed.startsWith('CLOUDFLARE_API_TOKEN=') || trimmed.startsWith('VITE_CLOUDFLARE_API_TOKEN=')) {
         token = trimmed.split('=')[1].trim();
       }
       if (trimmed.startsWith('VITE_CLOUDFLARE_ECUAPLAC_ZONE_ID=')) {
         zoneId = trimmed.split('=')[1].trim();
       }
-      if (trimmed.startsWith('VITE_INSFORGE_URL=')) {
+      if (trimmed.startsWith('SUPABASE_NEXTOOL_URL=') || trimmed.startsWith('VITE_SUPABASE_NEXTOOL_URL=')) {
         insforgeUrl = trimmed.split('=')[1].trim();
       }
-      if (trimmed.startsWith('VITE_INSFORGE_ANON_KEY=')) {
+      if (trimmed.startsWith('SUPABASE_NEXTOOL_ANON_KEY=') || trimmed.startsWith('VITE_SUPABASE_NEXTOOL_ANON_KEY=')) {
         insforgeKey = trimmed.split('=')[1].trim();
       }
     }
@@ -63,8 +63,11 @@ for (const envPath of possibleEnvPaths) {
 // Soporte nativo para variables de entorno directas (ej. GitHub Actions / CI-CD)
 token = process.env.CLOUDFLARE_API_TOKEN || process.env.VITE_CLOUDFLARE_API_TOKEN || token;
 zoneId = process.env.CLOUDFLARE_ECUAPLAC_ZONE_ID || process.env.VITE_CLOUDFLARE_ECUAPLAC_ZONE_ID || zoneId;
-insforgeUrl = process.env.INSFORGE_URL || process.env.VITE_INSFORGE_URL || insforgeUrl;
-insforgeKey = process.env.INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || insforgeKey;
+const envLegacyUrl = process.env.INSFORGE_URL || process.env.VITE_INSFORGE_URL || '';
+const safeLegacyUrl = envLegacyUrl && !envLegacyUrl.includes('insforge.app') ? envLegacyUrl : '';
+const safeLegacyKey = safeLegacyUrl ? (process.env.INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || '') : '';
+insforgeUrl = process.env.SUPABASE_NEXTOOL_URL || process.env.VITE_SUPABASE_NEXTOOL_URL || safeLegacyUrl || insforgeUrl;
+insforgeKey = process.env.SUPABASE_NEXTOOL_ANON_KEY || process.env.VITE_SUPABASE_NEXTOOL_ANON_KEY || safeLegacyKey || insforgeKey;
 
 if (!token) {
   console.error('❌ Error: VITE_CLOUDFLARE_API_TOKEN no encontrado en .env.local');
@@ -156,7 +159,15 @@ async function queryRum(accountTag, sinceIso, untilIso) {
     body: JSON.stringify({ query, variables }),
   });
 
+  if (!res.ok) {
+    console.error(`❌ Error HTTP Cloudflare RUM: ${res.status}`);
+    process.exit(1);
+  }
   const json = await res.json();
+  if (json?.errors && json.errors.length > 0) {
+    console.error('❌ Errores GraphQL Cloudflare RUM:', JSON.stringify(json.errors));
+    process.exit(1);
+  }
   const group = json?.data?.viewer?.accounts?.[0]?.rumPageloadEventsAdaptiveGroups?.[0];
   return {
     visits: group?.sum?.visits || 0,
@@ -258,9 +269,9 @@ async function run() {
   fs.writeFileSync(outputPath, JSON.stringify(resultPayload, null, 2), 'utf-8');
   console.log(`📁 [Ecuaplac] cloudflare_data.json actualizado en: ${outputPath}`);
 
-  // Sincronizar en InsForge Cloud (Base de datos Postgres central)
+  // Sincronizar en Supabase Mynext (Base de datos Postgres central)
   try {
-    const insRes = await fetch(`${insforgeUrl}/api/database/records/audit_logs`, {
+    const insRes = await fetch(`${insforgeUrl}/rest/v1/audit_logs`, {
       method: 'POST',
       headers: {
         apikey: insforgeKey,
@@ -280,12 +291,14 @@ async function run() {
     });
 
     if (insRes.ok) {
-      console.log(`☁️ [InsForge] Auditoría mensual registrada con éxito en InsForge`);
+      console.log(`☁️ [Supabase] Auditoría mensual registrada con éxito en Supabase Mynext`);
     } else {
-      console.warn(`⚠️ [InsForge] Estado HTTP al sincronizar: ${insRes.status}`);
+      console.error(`❌ [Supabase] Error HTTP al sincronizar: ${insRes.status}`);
+      process.exit(1);
     }
   } catch (err) {
-    console.warn(`⚠️ [InsForge] Error al contactar con InsForge:`, err.message);
+    console.error(`❌ [Supabase] Error al contactar con Supabase:`, err.message);
+    process.exit(1);
   }
 
   console.log(`🎉 [Ecuaplac] Sincronización mensual completada con éxito.`);

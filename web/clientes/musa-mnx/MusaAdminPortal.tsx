@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { musaConnector } from './conector';
+import { useAuth } from '@/context/AuthContext';
 import { MUSA_ADMIN_CONFIG, ManagedClientConfig, MusaAdminTab } from './config';
 import { AdminLogin } from './components/AdminLogin';
 import { VistaAppsOverview } from './vistas/VistaAppsOverview';
@@ -29,7 +30,8 @@ import {
 } from 'lucide-react';
 
 export const MusaAdminPortal: React.FC = () => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => musaConnector.isAuthenticated());
+  const { session, isAuthenticated: authIsAuthenticated, isLoading: authLoading, signOut } = useAuth();
+  const isAuthenticated = authIsAuthenticated && session.role === 'SUPERADMIN';
   const [activeTab, setActiveTab] = useState<MusaAdminTab>('apps');
   const [currentClient, setCurrentClient] = useState<ManagedClientConfig>(MUSA_ADMIN_CONFIG.clients[0]);
   const [currentTime, setCurrentTime] = useState<string>('');
@@ -84,18 +86,26 @@ export const MusaAdminPortal: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await signOut();
     musaConnector.logout();
-    setIsAuthenticated(false);
   };
 
   const handleSelectClient = (client: ManagedClientConfig) => {
     setCurrentClient(client);
   };
 
-  // Si no está autenticado, mostramos la pantalla de Login
+  if (authLoading) {
+    return (
+      <div className="min-h-screen w-full bg-[#08090C] text-slate-400 flex items-center justify-center text-sm font-mono">
+        Verificando sesión SuperAdmin...
+      </div>
+    );
+  }
+
+  // Si no está autenticado como SuperAdmin con JWT real, mostramos la pantalla de Login
   if (!isAuthenticated) {
-    return <AdminLogin onLoginSuccess={() => setIsAuthenticated(true)} />;
+    return <AdminLogin onLoginSuccess={() => {}} />;
   }
 
   const navigationItems = [

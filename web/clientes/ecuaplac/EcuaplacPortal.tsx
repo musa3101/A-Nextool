@@ -81,6 +81,22 @@ import { ecuaplacConnector, EcuaplacLeadItem, EcuaplacAuditLog, CloudflareMetric
 import { DEFAULT_WORKS, DEFAULT_MORE_PROJECTS } from './datos_iniciales';
 import { autoTranslateWork } from './traductor';
 import { insforge } from '@/lib/insforge';
+import { supabase } from '@/lib/supabase';
+
+const ECUAPLAC_TENANT_ID = '0bc42bdf-6929-4c06-8667-1fd646288513';
+
+function isNewerVersion(remote: string, current: string): boolean {
+  const rParts = remote.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const cParts = current.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(rParts.length, cParts.length);
+  for (let i = 0; i < len; i++) {
+    const r = rParts[i] || 0;
+    const c = cParts[i] || 0;
+    if (r > c) return true;
+    if (r < c) return false;
+  }
+  return false;
+}
 import { NavHomeIcon, NavGallery1Icon, NavGallery2Icon, NavSettingsIcon } from './NavIcons';
 import { CameraIcon } from './CameraIcon';
 
@@ -382,7 +398,8 @@ const writeLS = (k: string, v: string) => {
 };
 
 export const EcuaplacPortal: React.FC = () => {
-  const { session, isAuthenticated, signInWithEmail, signOut, stopImpersonation } = useAuth();
+  const { session, isAuthenticated, isLoading: authLoading, signInWithEmail, signOut } = useAuth();
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
   const { addAuditLog: addTenantContextAuditLog } = useTenant();
 
   // Idioma del Panel ('es' | 'en') persistido en localStorage
@@ -625,8 +642,10 @@ export const EcuaplacPortal: React.FC = () => {
     ecuaplacConnector.getMoreProjects(INITIAL_MORE_PROJECTS)
   );
 
-  // Carga inicial en vivo desde Supabase e InsForge (sincroniza fotos y actividad real)
+  // Carga inicial en vivo desde Supabase (solo cuando el usuario está autenticado)
   useEffect(() => {
+    if (!isAuthenticated) return;
+
     ecuaplacConnector.fetchWorksOnline().then((liveWorks) => {
       if (liveWorks && liveWorks.length > 0) {
         setWorks(liveWorks);
@@ -639,15 +658,17 @@ export const EcuaplacPortal: React.FC = () => {
       }
     });
 
-    ecuaplacConnector.fetchAuditLogsOnline(50, 0, { forClient: true }).then((res) => {
-      if (res && Array.isArray(res.logs)) {
+    ecuaplacConnector.fetchAuditLogsOnline(50, 0, { forClient: true }).then((res: any) => {
+      if (res && res.ok !== false && Array.isArray(res.logs)) {
         setLogs(res.logs);
         setTotalLogsCount(res.totalCount);
-        if (res.logs.length === 0) {
-          try {
+        try {
+          if (res.logs.length === 0) {
             localStorage.removeItem('ecuaplac_recent_audit_logs');
-          } catch {}
-        }
+          } else {
+            localStorage.setItem('ecuaplac_recent_audit_logs', JSON.stringify(res.logs.slice(0, 50)));
+          }
+        } catch {}
       }
     });
 
@@ -656,7 +677,17 @@ export const EcuaplacPortal: React.FC = () => {
         setLiveCfMetrics(onlineMetrics);
       }
     });
-  }, []);
+
+    ecuaplacConnector.fetchAdminProfileOnline(session.userId, session.email).then((prof) => {
+      if (prof?.display_name) {
+        setAdminName(prof.display_name);
+        setNameInput(prof.display_name);
+      }
+      if (prof?.avatar_url) {
+        setAdminAvatar(prof.avatar_url);
+      }
+    });
+  }, [isAuthenticated, session.userId, session.email]);
 
   // Auto-persist works & moreProjects via connector
   useEffect(() => {
@@ -765,10 +796,19 @@ export const EcuaplacPortal: React.FC = () => {
         setContacts(liveContacts);
       }
       if (liveCare) {
-        setCareData((prev: any) => ({ ...prev, ...liveCare }));
+        setCareData((prev: any) => {
+          const merged = { ...prev, ...liveCare };
+          try {
+            localStorage.setItem('ecuaplac_mynext_care', JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
       }
-      if (Array.isArray(liveDocs) && liveDocs.length > 0) {
+      if (liveDocs !== null) {
         setProjectDocs(liveDocs);
+        try {
+          localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(liveDocs));
+        } catch {}
       }
       setSyncFeedback(true);
       setTimeout(() => setSyncFeedback(false), 2500);
@@ -874,17 +914,27 @@ export const EcuaplacPortal: React.FC = () => {
     );
   };
 
-  const handleUpdateLeadStatus = (leadId: string, newStatus: EcuaplacLeadItem['status']) => {
+  const handleUpdateLeadStatus = async (leadId: string, newStatus: EcuaplacLeadItem['status']) => {
+    const previousLeads = leads;
     setLeads((prev) =>
       prev.map((l) => (l.id === leadId ? { ...l, status: newStatus } : l))
     );
-    ecuaplacConnector.updateLeadStatus(leadId, newStatus);
-    const targetLead = leads.find((l) => l.id === leadId);
+    const ok = await ecuaplacConnector.updateLeadStatus(leadId, newStatus);
+    if (!ok) {
+      setLeads(previousLeads);
+      showSyncToast(
+        panelLang === 'es' ? 'No se pudo actualizar el estado del presupuesto' : 'Could not update lead status',
+        'error'
+      );
+      return;
+    }
+    const targetLead = previousLeads.find((l) => l.id === leadId);
     if (targetLead) {
       const statusLabels: Record<string, string> = {
         new: 'No Contestado',
         contacted: 'En Contacto',
         approved: 'Obra Aceptada',
+        closed: 'Cerrado',
       };
       addAuditLog(
         `Lead «${targetLead.name}» marcado como: ${statusLabels[newStatus] || newStatus}`,
@@ -978,6 +1028,14 @@ export const EcuaplacPortal: React.FC = () => {
         );
       }
 
+      if (promises.length === 0) {
+        showSyncToast(
+          panelLang === 'es' ? 'No se encontraron contactos para actualizar' : 'No matching contacts found',
+          'error'
+        );
+        return;
+      }
+
       const results = await Promise.all(promises);
       const allSuccess = results.every(Boolean);
 
@@ -988,8 +1046,8 @@ export const EcuaplacPortal: React.FC = () => {
       }
 
       if (allSuccess) {
-        // Refrescar lista local y estado
-        const updatedContacts = ecuaplacConnector.getContacts();
+        // Refrescar lista desde Supabase una sola vez (evita race condition en localStorage)
+        const updatedContacts = await ecuaplacConnector.fetchContactsOnline();
         setContacts([...updatedContacts]);
 
         addAuditLog('Contacto de la web actualizado', 'Ecuaplac Web', 'success', 'update');
@@ -1277,7 +1335,7 @@ export const EcuaplacPortal: React.FC = () => {
           const data = await res.json();
           if (!isMounted) return;
           if (data?.version) {
-            if (data.version !== CURRENT_SYSTEM_VERSION) {
+            if (isNewerVersion(data.version, CURRENT_SYSTEM_VERSION)) {
               setNewVersionNotice(data.version);
               if (Array.isArray(data.changes) && data.changes.length > 0) {
                 setNewVersionChanges(data.changes);
@@ -1298,7 +1356,7 @@ export const EcuaplacPortal: React.FC = () => {
         // 2. Comprobación de respaldo contra InsForge Cloud (solo si /version.json no respondió)
         const cloudVer = await ecuaplacConnector.fetchTenantVersion();
         if (!isMounted) return;
-        if (cloudVer && cloudVer !== '000' && cloudVer !== CURRENT_SYSTEM_VERSION) {
+        if (cloudVer && cloudVer !== '000' && isNewerVersion(cloudVer, CURRENT_SYSTEM_VERSION)) {
           setNewVersionNotice(cloudVer);
           setSimulatedUpdateAvailable(true);
           setUpdateCheckState('available');
@@ -1318,7 +1376,7 @@ export const EcuaplacPortal: React.FC = () => {
         checkVersion();
       }
     };
-    window.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', checkVersion);
 
     // Intervalo de comprobación en segundo plano cada 20 segundos
@@ -1499,6 +1557,10 @@ export const EcuaplacPortal: React.FC = () => {
 
     // Limpieza profunda de Service Worker y CacheStorage en móvil
     try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
       if ('caches' in window) {
         const cacheKeys = await caches.keys();
         await Promise.all(cacheKeys.map((k) => caches.delete(k)));
@@ -1672,97 +1734,11 @@ export const EcuaplacPortal: React.FC = () => {
   const [selectedInvoiceForView, setSelectedInvoiceForView] = useState<ProjectDocItem | null>(null);
   const [isInvoiceViewerOpen, setIsInvoiceViewerOpen] = useState(false);
 
-  const [projectDocs, setProjectDocs] = useState<ProjectDocItem[]>([
-    {
-      id: 'doc-001',
-      number: 'FAC-2026-001',
-      name: 'Factura_001_Desarrollo_Web_Ecuaplac.pdf',
-      fileUrl: '',
-      fileSize: '320 KB',
-      uploadDate: '3 Nov 2026',
-      issueDate: '03/11/2026',
-      dueDate: 'Al contado',
-      category: 'factura',
-      status: 'pagada',
-      clientName: 'Ecuaplac J&G S.L.',
-      clientCif: 'B-07982341',
-      clientAddress: 'C/ Gremi Teixidors 24, Palma de Mallorca',
-      items: [
-        {
-          description: 'Desarrollo del panel de control web móvil Nextool Web para Ecuaplac',
-          qty: 1,
-          unitPrice: 850.0,
-          total: 850.0,
-        },
-        {
-          description: 'Aceleración y Seguridad Web SSL, optimización WebP ultra-rápida',
-          qty: 1,
-          unitPrice: 250.0,
-          total: 250.0,
-        },
-      ],
-      subtotal: 1100.0,
-      vatAmount: 231.0,
-      totalAmount: 1331.0,
-      notes: 'Transferencia bancaria recibida. Proyecto entregado y operativo al 100%.',
-    },
-    {
-      id: 'doc-002',
-      number: 'FAC-2026-002',
-      name: 'Presupuesto_Hosting_Web_2026.pdf',
-      fileUrl: '',
-      fileSize: '185 KB',
-      uploadDate: '1 Nov 2026',
-      issueDate: '01/11/2026',
-      dueDate: '15/11/2026',
-      category: 'factura',
-      status: 'oficial',
-      clientName: 'Ecuaplac J&G S.L.',
-      clientCif: 'B-07982341',
-      clientAddress: 'C/ Gremi Teixidors 24, Palma de Mallorca',
-      items: [
-        {
-          description: 'Servidor de Alto Rendimiento y Web Oficial Anual (Mallorca)',
-          qty: 1,
-          unitPrice: 180.0,
-          total: 180.0,
-        },
-        {
-          description: 'Mantenimiento de copias de seguridad y blindaje de seguridad',
-          qty: 1,
-          unitPrice: 60.0,
-          total: 60.0,
-        },
-      ],
-      subtotal: 240.0,
-      vatAmount: 50.4,
-      totalAmount: 290.4,
-      notes: 'Presupuesto oficial y factura proforma de hosting web anual.',
-    },
-    {
-      id: 'doc-003',
-      name: 'Resumen_Correos_Gmail_Clientes_Noviembre.pdf',
-      fileUrl: '',
-      fileSize: '412 KB',
-      uploadDate: '4 Nov 2026',
-      category: 'gmail',
-      status: 'oficial',
-      notes: 'Backup sincronizado de hilos de consulta de presupuestos recibidos en Gmail.',
-    },
-    {
-      id: 'doc-004',
-      name: 'Planos_Arquitectonicos_Drive_Palma.pdf',
-      fileUrl: '',
-      fileSize: '1.2 MB',
-      uploadDate: '28 Oct 2026',
-      category: 'gmail',
-      status: 'oficial',
-      notes: 'Planos acotados y mediciones de techos suspendidos vinculados a Google Drive.',
-    },
-  ]);
+  const [projectDocs, setProjectDocs] = useState<ProjectDocItem[]>([]);
 
   // Carga inicial y sincronización en tiempo real de facturas/documentos
   useEffect(() => {
+    if (!isAuthenticated) return;
     let isMounted = true;
 
     const loadCachedAndLive = async () => {
@@ -1772,9 +1748,12 @@ export const EcuaplacPortal: React.FC = () => {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed)) {
             const filtered = parsed.filter(
-              (d: any) => d?.category !== 'mynext_care' && d?.doc_type !== 'mynext_care'
+              (d: any) =>
+                d?.category !== 'mynext_care' &&
+                d?.doc_type !== 'mynext_care' &&
+                d?.category !== 'client_logs_reset'
             );
-            if (filtered.length > 0 && isMounted) {
+            if (isMounted) {
               setProjectDocs(filtered);
             }
           }
@@ -1783,7 +1762,7 @@ export const EcuaplacPortal: React.FC = () => {
 
       try {
         const liveDocs = await ecuaplacConnector.fetchDocumentsOnline();
-        if (isMounted && liveDocs && liveDocs.length > 0) {
+        if (isMounted && liveDocs !== null) {
           setProjectDocs(liveDocs);
           localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(liveDocs));
         }
@@ -1804,7 +1783,7 @@ export const EcuaplacPortal: React.FC = () => {
       window.removeEventListener('ecuaplac_docs_updated', handleDocsSync);
       window.removeEventListener('storage', handleDocsSync);
     };
-  }, []);
+  }, [isAuthenticated]);
 
   const handleUploadDoc = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1899,7 +1878,7 @@ export const EcuaplacPortal: React.FC = () => {
         console.warn('Error al abrir PDF:', e);
       }
     }
-    const win = window.open(fileUrl, '_blank');
+    const win = window.open(fileUrl, '_blank', 'noopener,noreferrer');
     if (!win) {
       window.location.href = fileUrl;
     }
@@ -1998,8 +1977,14 @@ export const EcuaplacPortal: React.FC = () => {
     if (!file) return;
 
     try {
-      const { dataUrl } = await compressImageUniversal(file, 400, 0.85);
+      const { blob, dataUrl } = await compressImageUniversal(file, 400, 0.85);
       setAdminAvatar(dataUrl);
+      let uploadedUrl = dataUrl;
+      try {
+        uploadedUrl = await ecuaplacConnector.uploadPhoto(blob, 'avatars');
+        setAdminAvatar(uploadedUrl);
+      } catch {}
+      await ecuaplacConnector.updateAdminProfile(adminName, uploadedUrl, session.userId, session.email);
       setAvatarSuccess(true);
       setTimeout(() => setAvatarSuccess(false), 3000);
       addAuditLog('Avatar de administrador actualizado', 'Ecuaplac App', 'success', 'profile');
@@ -2008,10 +1993,11 @@ export const EcuaplacPortal: React.FC = () => {
     }
   };
 
-  const handleSaveName = () => {
+  const handleSaveName = async () => {
     const trimmed = nameInput.trim();
     if (!trimmed) return;
     setAdminName(trimmed);
+    await ecuaplacConnector.updateAdminProfile(trimmed, undefined, session.userId, session.email);
     setNameSuccess(true);
     setTimeout(() => setNameSuccess(false), 3000);
     addAuditLog(`Nombre de administrador cambiado a: "${trimmed}"`, 'Ecuaplac App', 'success', 'profile');
@@ -2019,17 +2005,18 @@ export const EcuaplacPortal: React.FC = () => {
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUpdatingPassword) return;
     if (!currPass) {
       setPasswordFeedback({
         type: 'error',
-        msg: panelLang === 'es' ? 'Introduce la contraseña actual (inicial: admin)' : 'Enter current password (default: admin)',
+        msg: panelLang === 'es' ? 'Introduce la contraseña actual' : 'Enter current password',
       });
       return;
     }
-    if (newPass.length < 4) {
+    if (newPass.length < 6) {
       setPasswordFeedback({
         type: 'error',
-        msg: panelLang === 'es' ? 'La nueva contraseña debe tener al menos 4 caracteres' : 'New password must be at least 4 characters',
+        msg: panelLang === 'es' ? 'La nueva contraseña debe tener al menos 6 caracteres' : 'New password must be at least 6 characters',
       });
       return;
     }
@@ -2041,18 +2028,30 @@ export const EcuaplacPortal: React.FC = () => {
       return;
     }
 
+    setIsUpdatingPassword(true);
     try {
       const emailToUpdate = session.email || 'ecuaplacbyjyg@gmail.com';
-      const { data, error } = await insforge.database.rpc('change_user_password', {
-        p_email: emailToUpdate,
-        p_current_password: currPass,
-        p_new_password: newPass,
+      const { error: reauthErr } = await supabase.auth.signInWithPassword({
+        email: emailToUpdate,
+        password: currPass,
       });
 
-      if (error || !data?.success) {
+      if (reauthErr) {
         setPasswordFeedback({
           type: 'error',
-          msg: data?.error || error?.message || (panelLang === 'es' ? 'Error al actualizar contraseña' : 'Failed to update password'),
+          msg: panelLang === 'es' ? 'La contraseña actual es incorrecta' : 'Current password is incorrect',
+        });
+        return;
+      }
+
+      const { error: updateErr } = await supabase.auth.updateUser({
+        password: newPass,
+      });
+
+      if (updateErr) {
+        setPasswordFeedback({
+          type: 'error',
+          msg: updateErr.message || (panelLang === 'es' ? 'Error al actualizar contraseña' : 'Failed to update password'),
         });
         return;
       }
@@ -2078,6 +2077,8 @@ export const EcuaplacPortal: React.FC = () => {
         type: 'error',
         msg: err.message || (panelLang === 'es' ? 'Error de conexión con el servidor' : 'Server connection error'),
       });
+    } finally {
+      setIsUpdatingPassword(false);
     }
   };
 
@@ -2717,6 +2718,14 @@ export const EcuaplacPortal: React.FC = () => {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen w-full bg-[#07090E] text-white/60 flex items-center justify-center text-sm font-sans">
+        {panelLang === 'es' ? 'Verificando sesión...' : 'Verifying session...'}
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <SpaceLogin
@@ -2736,6 +2745,28 @@ export const EcuaplacPortal: React.FC = () => {
           }
         }}
       />
+    );
+  }
+
+  if (session.role !== 'SUPERADMIN' && session.tenantId !== ECUAPLAC_TENANT_ID) {
+    return (
+      <div className="min-h-screen w-full bg-[#07090E] text-white flex flex-col items-center justify-center p-6 text-center gap-4">
+        <h2 className="text-xl font-bold">
+          {panelLang === 'es' ? 'Acceso denegado' : 'Access denied'}
+        </h2>
+        <p className="text-sm text-white/60 max-w-sm">
+          {panelLang === 'es'
+            ? 'Tu cuenta no tiene permisos para acceder al panel de Ecuaplac.'
+            : 'Your account does not have permission to access the Ecuaplac portal.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => signOut()}
+          className="px-5 py-2.5 rounded-xl bg-amber-400 text-black font-semibold text-sm cursor-pointer"
+        >
+          {panelLang === 'es' ? 'Cerrar sesión' : 'Sign out'}
+        </button>
+      </div>
     );
   }
 
@@ -3123,8 +3154,18 @@ export const EcuaplacPortal: React.FC = () => {
                               <span className="text-stone-300">•</span>
                               <span className="font-mono text-stone-600 font-semibold">{inv.fileSize}</span>
                               <span className="text-stone-300">•</span>
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200/60 font-sans">
-                                {inv.status === 'pagada' ? 'Pagada' : 'Oficial'}
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border font-sans ${
+                                  inv.status === 'pendiente'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200/70'
+                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200/60'
+                                }`}
+                              >
+                                {inv.status === 'pagada'
+                                  ? 'Pagada'
+                                  : inv.status === 'pendiente'
+                                  ? 'Pendiente'
+                                  : 'Oficial'}
                               </span>
                             </div>
                           </div>
@@ -3141,33 +3182,26 @@ export const EcuaplacPortal: React.FC = () => {
                             <Eye className="w-3.5 h-3.5 text-slate-700" />
                             <span className="hidden sm:inline">Ver</span>
                           </button>
-                          {inv.fileUrl ? (
-                            <a
-                              href={inv.fileUrl}
-                              download={inv.name}
-                              className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200/80 text-stone-600 hover:text-slate-900 transition-all active:scale-95 border border-stone-200/60 cursor-pointer"
-                              title="Descargar PDF"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                            </a>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleViewInvoice(inv)}
-                              className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200/80 text-stone-600 hover:text-slate-900 transition-all active:scale-95 border border-stone-200/60 cursor-pointer"
-                              title="Descargar PDF"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                            </button>
-                          )}
                           <button
                             type="button"
-                            onClick={() => handleDeleteInvoice(inv.id)}
-                            className="p-1.5 rounded-full hover:bg-rose-50 text-stone-400 hover:text-rose-600 transition-all active:scale-95 cursor-pointer"
-                            title="Eliminar factura"
+                            onClick={() =>
+                              inv.fileUrl ? downloadPdfSafely(inv.fileUrl, inv.name) : handleViewInvoice(inv)
+                            }
+                            className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200/80 text-stone-600 hover:text-slate-900 transition-all active:scale-95 border border-stone-200/60 cursor-pointer"
+                            title="Descargar PDF"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Download className="w-3.5 h-3.5" />
                           </button>
+                          {CAN_CLIENT_UPLOAD_INVOICES && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteInvoice(inv.id)}
+                              className="p-1.5 rounded-full hover:bg-rose-50 text-stone-400 hover:text-rose-600 transition-all active:scale-95 cursor-pointer"
+                              title="Eliminar factura"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))
@@ -3194,10 +3228,33 @@ export const EcuaplacPortal: React.FC = () => {
                     <h3 className="text-base sm:text-lg font-bold text-slate-950 font-display tracking-tight">
                       MyNext Care
                     </h3>
-                    <span className="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-bold font-sans flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      <span>{panelLang === 'es' ? 'Activo' : 'Active'}</span>
-                    </span>
+                    {(() => {
+                      const sla = (careData as any)?.slaStatus || 'optimal';
+                      const cls =
+                        sla === 'critical'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200/70'
+                          : sla === 'attention'
+                          ? 'bg-amber-50 text-amber-700 border-amber-200/70'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200/70';
+                      const dot =
+                        sla === 'critical'
+                          ? 'bg-rose-500'
+                          : sla === 'attention'
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500';
+                      const label =
+                        sla === 'critical'
+                          ? panelLang === 'es' ? 'Crítico' : 'Critical'
+                          : sla === 'attention'
+                          ? panelLang === 'es' ? 'Atención' : 'Attention'
+                          : panelLang === 'es' ? 'Activo' : 'Active';
+                      return (
+                        <span className={`shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full border text-[10px] font-bold font-sans flex items-center gap-1 ${cls}`}>
+                          <span className={`w-1.5 h-1.5 rounded-full animate-pulse ${dot}`} />
+                          <span>{label}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                   <p className="text-xs text-stone-500 font-normal font-sans mt-0.5 truncate">
                     {panelLang === 'es' ? 'Mantenimiento de web y estado del sistema' : 'Website maintenance and system health'}
@@ -4235,12 +4292,14 @@ export const EcuaplacPortal: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   switchTab('inicio');
+                  await addAuditLog('Cierre de sesión manual', 'Ecuaplac App', 'info');
+                  try {
+                    localStorage.removeItem('ecuaplac_leads_data');
+                    localStorage.removeItem('ecuaplac_recent_audit_logs');
+                    localStorage.removeItem('ecuaplac_profile_data');
+                    localStorage.removeItem('ecuaplac_tenant_docs');
+                  } catch {}
                   await signOut();
-                  showSyncToast(
-                    panelLang === 'es' ? 'Sesión cerrada correctamente' : 'Signed out successfully',
-                    'success'
-                  );
-                  addAuditLog('Cierre de sesión manual', 'Ecuaplac App', 'info');
                 }}
                 className="w-full p-4 flex items-center justify-between text-left hover:bg-rose-50/50 transition-colors active:bg-rose-50 select-none group cursor-pointer"
               >
@@ -5276,8 +5335,8 @@ export const EcuaplacPortal: React.FC = () => {
         title={panelLang === 'es' ? 'Seguridad y Clave de Acceso' : 'Security & Access Password'}
         subtitle={
           panelLang === 'es'
-            ? 'Actualiza la contraseña del administrador para ecuaplacbyjyg@gmail.com'
-            : 'Update administrator password for ecuaplacbyjyg@gmail.com'
+            ? `Actualiza la contraseña del administrador para ${session.email || 'ecuaplacbyjyg@gmail.com'}`
+            : `Update administrator password for ${session.email || 'ecuaplacbyjyg@gmail.com'}`
         }
         footer={
           <>
@@ -5297,8 +5356,11 @@ export const EcuaplacPortal: React.FC = () => {
               size="md"
               type="submit"
               form="ecuaplac-security-form"
+              disabled={isUpdatingPassword}
             >
-              {panelLang === 'es' ? 'Guardar Contraseña' : 'Save Password'}
+              {isUpdatingPassword
+                ? panelLang === 'es' ? 'Guardando...' : 'Saving...'
+                : panelLang === 'es' ? 'Guardar Contraseña' : 'Save Password'}
             </Button>
           </>
         }
@@ -5336,7 +5398,7 @@ export const EcuaplacPortal: React.FC = () => {
               value={newPass}
               onChange={(e) => setNewPass(e.target.value)}
               placeholder={
-                panelLang === 'es' ? 'Mínimo 4 caracteres' : 'Minimum 4 characters'
+                panelLang === 'es' ? 'Mínimo 6 caracteres' : 'Minimum 6 characters'
               }
               className="w-full px-4 py-3 rounded-2xl bg-stone-50 border border-stone-200 text-slate-900 text-base lg:text-sm focus:outline-none focus:border-[#C5A059] focus:bg-white transition-all"
             />

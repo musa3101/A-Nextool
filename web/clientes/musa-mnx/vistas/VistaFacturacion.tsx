@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ManagedClientConfig } from '../config';
 import { ecuaplacConnector } from '../../ecuaplac/conector';
+import { supabase } from '@/lib/supabase';
 
 interface VistaFacturacionProps {
   currentClient: ManagedClientConfig;
@@ -77,47 +78,15 @@ export const VistaFacturacion: React.FC<VistaFacturacionProps> = ({ currentClien
         }
       }
 
-      // 2. Traer online
+      // 2. Traer online (null = error de red/BD, no tocar caché; [] = BD vacía real)
       const liveDocs = await ecuaplacConnector.fetchDocumentsOnline();
-      if (liveDocs && liveDocs.length > 0) {
+      if (liveDocs !== null) {
         setInvoices(liveDocs);
-        localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(liveDocs));
+        try {
+          localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(liveDocs));
+        } catch {}
       } else if (!cached) {
-        // Semilla por defecto con las 2 facturas históricas reales mostradas en la captura de Musa
-        const defaultInvoices: InvoiceItem[] = [
-          {
-            id: 'doc-fac-001',
-            number: 'FAC-2026-001',
-            name: 'Factura_Oficial_Ecuaplac_001.pdf',
-            concept: 'Diseño Web Oficial, Despliegue Cloudflare & Conexión Supabase',
-            fileUrl: '',
-            fileSize: '240 KB',
-            uploadDate: '06/07/2026',
-            issueDate: '2026-07-06',
-            dueDate: '—',
-            category: 'factura',
-            status: 'cobrada',
-            clientName: 'Ecuaplac Reformas',
-            totalAmount: 1450.00,
-          },
-          {
-            id: 'doc-fac-002',
-            number: 'FAC-2026-002',
-            name: 'Factura_Mantenimiento_Q3.pdf',
-            concept: 'Mantenimiento MyNext Care Q3 & Integración CRM Tally Presupuestos',
-            fileUrl: '',
-            fileSize: '198 KB',
-            uploadDate: '15/10/2026',
-            issueDate: '2026-10-15',
-            dueDate: '—',
-            category: 'factura',
-            status: 'cobrada',
-            clientName: 'Ecuaplac Reformas',
-            totalAmount: 320.00,
-          },
-        ];
-        setInvoices(defaultInvoices);
-        localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(defaultInvoices));
+        setInvoices([]);
       }
     } catch (e) {
       console.warn('Error cargando facturas:', e);
@@ -204,62 +173,77 @@ export const VistaFacturacion: React.FC<VistaFacturacionProps> = ({ currentClien
     try {
       const sizeInKb = Math.round(selectedFile.size / 1024);
       const sizeFormatted = sizeInKb > 1024 ? `${(sizeInKb / 1024).toFixed(1)} MB` : `${sizeInKb} KB`;
+      const docNumber = formNumber.trim() || `FAC-2026-${String(invoices.length + 1).padStart(3, '0')}`;
+      const numAmount = parseFloat(formAmount.replace(',', '.')) || 0;
 
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const fileDataUrl = (reader.result as string) || '';
-        const docNumber = formNumber.trim() || `FAC-2026-${String(invoices.length + 1).padStart(3, '0')}`;
-        const numAmount = parseFloat(formAmount.replace(',', '.')) || 0;
+      // 1. Subir PDF real al bucket tenants-media en Supabase Storage
+      const safeName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'factura.pdf';
+      const storagePath = `${currentClient.slug}/facturas/${Date.now()}_${safeName}`;
+      const { data: uploadData, error: uploadErr } = await supabase.storage
+        .from('tenants-media')
+        .upload(storagePath, selectedFile, { contentType: 'application/pdf', upsert: true });
 
-        // 1. Guardar en Base de Datos de Ecuaplac
-        const savedId = await ecuaplacConnector.saveDocumentOnline({
-          doc_number: docNumber,
-          name: selectedFile.name,
-          file_url: fileDataUrl,
-          file_size: sizeFormatted,
-          category: 'factura',
-          status: formStatus === 'cobrada' ? 'oficial' : 'pendiente',
-          total_amount: numAmount,
-          notes: formConcept || `Factura oficial para ${currentClient.name}`,
-        });
+      if (uploadErr) {
+        throw new Error(`Error subiendo PDF a Storage: ${uploadErr.message}`);
+      }
 
-        // 2. Objeto sincronizado
-        const newInvoice: InvoiceItem = {
-          id: savedId || `doc-${Date.now()}`,
-          number: docNumber,
-          name: selectedFile.name,
-          concept: formConcept,
-          fileUrl: fileDataUrl,
-          fileSize: sizeFormatted,
-          uploadDate: formDate,
-          issueDate: formDate,
-          dueDate: '—',
-          category: 'factura',
-          status: formStatus,
-          clientName: currentClient.name,
-          totalAmount: numAmount,
-          notes: formConcept,
-        };
+      const resolvedPath = uploadData?.path || storagePath;
+      const { data: urlData } = supabase.storage.from('tenants-media').getPublicUrl(resolvedPath);
+      const filePublicUrl = urlData?.publicUrl || '';
+      if (!filePublicUrl) {
+        throw new Error('No se pudo obtener la URL pública del PDF en Supabase Storage.');
+      }
 
-        const updatedList = [newInvoice, ...invoices];
-        setInvoices(updatedList);
-        localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(updatedList));
+      // 2. Guardar registro en tenant_documents de Supabase
+      const savedId = await ecuaplacConnector.saveDocumentOnline({
+        doc_number: docNumber,
+        name: selectedFile.name,
+        file_url: filePublicUrl,
+        file_size: sizeFormatted,
+        category: 'factura',
+        status: formStatus === 'cobrada' ? 'oficial' : 'pendiente',
+        total_amount: numAmount,
+        notes: formConcept || `Factura oficial para ${currentClient.name}`,
+      });
 
-        // 3. Notificar a la app de Ecuaplac
-        window.dispatchEvent(new Event('ecuaplac_docs_updated'));
+      if (!savedId) {
+        throw new Error('No se pudo guardar el registro de la factura en Supabase.');
+      }
 
-        setIsModalOpen(false);
-        setSelectedFile(null);
-        setIsUploading(false);
-
-        showToast(`Factura «${docNumber}» publicada con éxito en la app de ${currentClient.name}`);
+      const newInvoice: InvoiceItem = {
+        id: savedId,
+        number: docNumber,
+        name: selectedFile.name,
+        concept: formConcept,
+        fileUrl: filePublicUrl,
+        fileSize: sizeFormatted,
+        uploadDate: formDate,
+        issueDate: formDate,
+        dueDate: '—',
+        category: 'factura',
+        status: formStatus,
+        clientName: currentClient.name,
+        totalAmount: numAmount,
+        notes: formConcept,
       };
 
-      reader.readAsDataURL(selectedFile);
-    } catch (err) {
+      const updatedList = [newInvoice, ...invoices];
+      setInvoices(updatedList);
+      try {
+        localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(updatedList));
+      } catch {}
+
+      window.dispatchEvent(new Event('ecuaplac_docs_updated'));
+
+      setIsModalOpen(false);
+      setSelectedFile(null);
+      setIsUploading(false);
+
+      showToast(`Factura «${docNumber}» publicada con éxito en la app de ${currentClient.name}`);
+    } catch (err: any) {
       console.error('Error subiendo factura:', err);
       setIsUploading(false);
-      alert('Error al procesar la factura');
+      alert(err?.message || 'Error al procesar la factura en Supabase');
     }
   };
 
@@ -269,15 +253,22 @@ export const VistaFacturacion: React.FC<VistaFacturacionProps> = ({ currentClien
     }
 
     try {
-      await ecuaplacConnector.deleteDocumentOnline(id);
+      const deleted = await ecuaplacConnector.deleteDocumentOnline(id);
+      if (!deleted) {
+        alert('No se pudo eliminar la factura en Supabase. Revisa tu conexión.');
+        return;
+      }
       const filtered = invoices.filter((i) => i.id !== id);
       setInvoices(filtered);
-      localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(filtered));
+      try {
+        localStorage.setItem('ecuaplac_tenant_docs', JSON.stringify(filtered));
+      } catch {}
 
       window.dispatchEvent(new Event('ecuaplac_docs_updated'));
       showToast(`Factura eliminada de la app de ${currentClient.name}`);
     } catch (err) {
       console.error('Error al eliminar factura:', err);
+      alert('Error al eliminar la factura.');
     }
   };
 

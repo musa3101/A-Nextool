@@ -1,16 +1,11 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { TenantProvider } from './context/TenantContext';
 import { AppLayout } from './components/layout/AppLayout';
 
 // Admin Views
 import { MusaAdminPortal } from '@clientes/musa-mnx/MusaAdminPortal';
-import { AdminDashboard } from './views/admin/AdminDashboard';
-import { ClientList } from './views/admin/ClientList';
-import { ModulesCatalog } from './views/admin/ModulesCatalog';
-import { AuditLogs } from './views/admin/AuditLogs';
-import { GlobalSettings } from './views/admin/GlobalSettings';
 
 // Client Views
 import { ClientDashboard } from './views/client/ClientDashboard';
@@ -20,6 +15,21 @@ import { MenusManager } from './views/client/MenusManager';
 import { LeadsManager } from './views/client/LeadsManager';
 import { AccountSettings } from './views/client/AccountSettings';
 import { LoginView } from './views/auth/LoginView';
+
+const ProtectedRoute: React.FC<{ children: React.ReactElement }> = ({ children }) => {
+  const { isAuthenticated, isLoading } = useAuth();
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-[#07090E] flex items-center justify-center text-white/60 text-sm">
+        Verificando sesión...
+      </div>
+    );
+  }
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+  return children;
+};
 
 export const App: React.FC = () => {
   return (
@@ -45,13 +55,13 @@ export const App: React.FC = () => {
               <Route path="admin/auditoria" element={<Navigate to="/admin" replace />} />
               <Route path="admin/ajustes" element={<Navigate to="/admin" replace />} />
 
-              {/* CLIENT PANEL Dynamic Routes */}
-              <Route path="app/:clientSlug" element={<ClientDashboard />} />
-              <Route path="app/ecuaplac/galerias" element={<EcuaplacPortal />} />
-              <Route path="app/:clientSlug/galerias" element={<GalleryManager />} />
-              <Route path="app/:clientSlug/menus" element={<MenusManager />} />
-              <Route path="app/:clientSlug/leads" element={<LeadsManager />} />
-              <Route path="app/:clientSlug/ajustes" element={<AccountSettings />} />
+              {/* CLIENT PANEL Dynamic Routes (Protected) */}
+              <Route path="app/:clientSlug" element={<ProtectedRoute><ClientDashboard /></ProtectedRoute>} />
+              <Route path="app/ecuaplac/galerias" element={<ProtectedRoute><EcuaplacPortal /></ProtectedRoute>} />
+              <Route path="app/:clientSlug/galerias" element={<ProtectedRoute><GalleryManager /></ProtectedRoute>} />
+              <Route path="app/:clientSlug/menus" element={<ProtectedRoute><MenusManager /></ProtectedRoute>} />
+              <Route path="app/:clientSlug/leads" element={<ProtectedRoute><LeadsManager /></ProtectedRoute>} />
+              <Route path="app/:clientSlug/ajustes" element={<ProtectedRoute><AccountSettings /></ProtectedRoute>} />
 
               {/* Fallback */}
               <Route path="*" element={<Navigate to="/admin" replace />} />
@@ -64,4 +74,3 @@ export const App: React.FC = () => {
 };
 
 export default App;
-

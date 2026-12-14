@@ -149,17 +149,10 @@ export const VistaMantenimiento: React.FC<VistaMantenimientoProps> = ({ currentC
     const today = new Date().toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve((reader.result as string) || '');
-        reader.onerror = () => reject(new Error('No se pudo leer el archivo PDF'));
-        reader.readAsDataURL(file);
-      });
-
-      setCarePdfUrl(dataUrl);
-      setCarePdfName(file.name);
-      setCarePdfSize(sizeFormatted);
-      setCarePdfDate(today);
+      const publicUrl = await ecuaplacConnector.uploadCarePdf(file, file.name);
+      if (!publicUrl) {
+        throw new Error('No se pudo subir el Dossier PDF a Supabase Storage.');
+      }
 
       const cached = localStorage.getItem('ecuaplac_mynext_care');
       const base = cached ? JSON.parse(cached) : {};
@@ -170,24 +163,32 @@ export const VistaMantenimiento: React.FC<VistaMantenimientoProps> = ({ currentC
         lastMaintenanceDate,
         lastMaintenanceDesc,
         installedVersion,
-        pdfUrl: dataUrl,
+        pdfUrl: publicUrl,
         pdfName: file.name,
         pdfSize: sizeFormatted,
         pdfUploadDate: today,
-        status: 'active',
+        status: slaStatus,
+        slaStatus,
       };
 
-      localStorage.setItem('ecuaplac_mynext_care', JSON.stringify(updated));
       const cloudOk = await ecuaplacConnector.saveCareConfigOnline(updated);
-      window.dispatchEvent(new Event('ecuaplac_care_updated'));
-      if (cloudOk) {
-        showToast(`PDF oficial «${file.name}» publicado en la nube para Mac, iPad e iPhone`);
-      } else {
-        alert('El archivo se cargó en local, pero no pudo registrarse en la nube. Pulsa Guardar y Aplicar Cambios de nuevo.');
+      if (!cloudOk) {
+        alert('No se pudo registrar el Dossier PDF en Supabase. Revisa tu conexión e inténtalo de nuevo.');
+        return;
       }
-    } catch (err) {
+
+      setCarePdfUrl(publicUrl);
+      setCarePdfName(file.name);
+      setCarePdfSize(sizeFormatted);
+      setCarePdfDate(today);
+      try {
+        localStorage.setItem('ecuaplac_mynext_care', JSON.stringify(updated));
+      } catch {}
+      window.dispatchEvent(new Event('ecuaplac_care_updated'));
+      showToast(`PDF oficial «${file.name}» publicado en la nube para Mac, iPad e iPhone`);
+    } catch (err: any) {
       console.error('Error subiendo PDF a la nube:', err);
-      alert('No se pudo subir el PDF a la nube. Revisa tu conexión e inténtalo de nuevo.');
+      alert(err?.message || 'No se pudo subir el PDF a la nube. Revisa tu conexión e inténtalo de nuevo.');
     } finally {
       e.target.value = '';
       setIsUploadingPdf(false);
@@ -195,7 +196,7 @@ export const VistaMantenimiento: React.FC<VistaMantenimientoProps> = ({ currentC
   };
 
   const handleRemovePdf = async () => {
-    if (!window.confirm('¿Deseas retirar el PDF de MyNext Care de la app de Goyo?')) return;
+    if (!window.confirm(`¿Deseas retirar el PDF de MyNext Care de la app de ${currentClient.name}?`)) return;
 
     try {
       const cached = localStorage.getItem('ecuaplac_mynext_care');
@@ -219,7 +220,7 @@ export const VistaMantenimiento: React.FC<VistaMantenimientoProps> = ({ currentC
       setCarePdfDate('');
       localStorage.setItem('ecuaplac_mynext_care', JSON.stringify(nextLocal));
       window.dispatchEvent(new Event('ecuaplac_care_updated'));
-      showToast('PDF de MyNext Care retirado de la nube y de la app de Goyo');
+      showToast(`PDF de MyNext Care retirado de la nube y de la app de ${currentClient.name}`);
     } catch (err) {
       console.error('Error retirando PDF:', err);
       alert('Error retirando el PDF de la nube.');
@@ -278,7 +279,8 @@ export const VistaMantenimiento: React.FC<VistaMantenimientoProps> = ({ currentC
         pdfName: carePdfName,
         pdfSize: carePdfSize,
         pdfUploadDate: carePdfDate,
-        status: 'active',
+        status: slaStatus,
+        slaStatus,
         updatedAt: new Date().toISOString(),
       };
 

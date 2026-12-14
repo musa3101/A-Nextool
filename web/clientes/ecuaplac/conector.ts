@@ -361,7 +361,7 @@ export class EcuaplacConnector {
       const cached = localStorage.getItem(`${this.storageKeyCloudflare}_${period}`);
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (parsed && typeof parsed.uniqueVisitors === 'number' && parsed.uniqueVisitors <= 1000) {
+        if (parsed && typeof parsed.uniqueVisitors === 'number') {
           return parsed;
         } else {
           localStorage.removeItem(`${this.storageKeyCloudflare}_${period}`);
@@ -523,7 +523,7 @@ export class EcuaplacConnector {
         }
       }
     } catch (e) {
-      console.warn('Fallo al consultar InsForge (obras):', e);
+      console.warn('Fallo al consultar Supabase Ecuaplac (galeria_1):', e);
     }
 
     // Respaldo en InsForge Cloud
@@ -552,7 +552,7 @@ export class EcuaplacConnector {
         return processed;
       }
     } catch (e) {
-      console.warn('Fallo al consultar InsForge (obras):', e);
+      console.warn('Fallo al consultar Supabase Ecuaplac (galeria_1):', e);
     }
 
     return this.getWorks();
@@ -759,22 +759,36 @@ export class EcuaplacConnector {
     this.saveLeads(updated);
 
     try {
-      const dbStatus = status === 'approved' ? 'aprobado' : status === 'contacted' ? 'contactado' : 'nuevo';
-      await fetch(`${this.url}/rest/v1/${this.tables.leads}?id=eq.${leadId}`, {
+      const dbStatus =
+        status === 'approved'
+          ? 'aprobado'
+          : status === 'contacted'
+          ? 'contactado'
+          : status === 'closed'
+          ? 'cerrado'
+          : 'nuevo';
+      const res = await fetch(`${this.url}/rest/v1/${this.tables.leads}?id=eq.${leadId}`, {
         method: 'PATCH',
         headers: this.getHeaders(),
         body: JSON.stringify({ status: dbStatus }),
       });
-      await insforge.database
+      if (!res.ok) {
+        console.warn('Error actualizando lead en Supabase Ecuaplac:', res.status);
+        return false;
+      }
+      const { error: mirrorErr } = await insforge.database
         .from('leads')
         .update({ status: dbStatus })
         .eq('id', leadId)
         .eq('tenant_id', ECUAPLAC_TENANT_ID);
-      await this.addAuditLog('status', `Estado de lead cambiado a "${status}" para ID ${leadId}`);
-    } catch {
-      // Silencioso
+      if (mirrorErr) {
+        console.warn('Aviso espejo leads en Supabase Mynext:', mirrorErr.message);
+      }
+      return true;
+    } catch (e) {
+      console.warn('Error de red actualizando estado de lead:', e);
+      return false;
     }
-    return true;
   }
 
   /**
@@ -867,7 +881,6 @@ export class EcuaplacConnector {
           const contacts = this.getContacts();
           const updated = contacts.map((c) => (c.id === id ? { ...c, ...updates } : c));
           this.saveContacts(updated);
-          await this.addAuditLog('update', `Contacto web actualizado para ID ${id}`);
           return true;
         }
       }
@@ -912,12 +925,13 @@ export class EcuaplacConnector {
 
     // 1. Subida a Supabase Storage (ecuaplac-media)
     try {
+      const contentType = file.type || 'image/webp';
       const res = await fetch(`${this.url}/storage/v1/object/${this.bucket}/${filename}`, {
         method: 'POST',
         headers: {
           apikey: this.key,
           Authorization: `Bearer ${this.key}`,
-          'Content-Type': 'image/webp',
+          'Content-Type': contentType,
           'x-upsert': 'true',
         },
         body: file,
@@ -937,13 +951,15 @@ export class EcuaplacConnector {
       const insforgeFilename = `ecuaplac/${filename}`;
       const { data: uploadData, error } = await insforge.storage
         .from('tenants-media')
-        .upload(insforgeFilename, file as File);
+        .upload(insforgeFilename, file as File, { contentType: file.type || 'image/webp', upsert: true });
 
-      if (!error && !publicUrl) {
+      if (error) {
+        console.warn('Error en respaldo Supabase Storage (tenants-media):', error.message);
+      } else if (!publicUrl) {
         if ((uploadData as any)?.url) {
           publicUrl = (uploadData as any).url;
         } else {
-          const resolvedKey = (uploadData as any)?.key || insforgeFilename;
+          const resolvedKey = (uploadData as any)?.path || (uploadData as any)?.key || insforgeFilename;
           const { data } = insforge.storage.from('tenants-media').getPublicUrl(resolvedKey);
           if (data?.publicUrl) {
             publicUrl = data.publicUrl;
@@ -1057,7 +1073,10 @@ export class EcuaplacConnector {
 
       if (!insforgePayload.id) delete (insforgePayload as any).id;
 
-      await insforge.database.from('obras').upsert([insforgePayload]);
+      const { error: upsertWorkErr } = await insforge.database.from('obras').upsert([insforgePayload]);
+      if (upsertWorkErr) {
+        console.warn('Aviso al sincronizar obra en espejo Supabase Mynext:', upsertWorkErr.message);
+      }
       const workTitle = fullWork.title_es || 'Obra';
       await this.addAuditLog(isNew ? 'upload' : 'edit', `Obra ${isNew ? 'añadida' : 'editada'}: "${workTitle}"`);
     } catch (e) {
@@ -1151,7 +1170,10 @@ export class EcuaplacConnector {
 
       if (!insforgePayload.id) delete (insforgePayload as any).id;
 
-      await insforge.database.from('obras').upsert([insforgePayload]);
+      const { error: upsertWorkErr } = await insforge.database.from('obras').upsert([insforgePayload]);
+      if (upsertWorkErr) {
+        console.warn('Aviso al sincronizar obra en espejo Supabase Mynext:', upsertWorkErr.message);
+      }
       const projTitle = fullProject.title_es || 'Proyecto';
       await this.addAuditLog(isNew ? 'upload' : 'edit', `Proyecto ${isNew ? 'añadido' : 'editado'} en Más Reformas: "${projTitle}"`);
     } catch (e) {
@@ -1191,10 +1213,17 @@ export class EcuaplacConnector {
     // 2. Eliminar de InsForge (plataforma NexTool)
     if (this.isUUID(id)) {
       try {
-        await insforge.database.from('obras').delete().eq('id', id);
+        const { error: delMirrorErr } = await insforge.database
+          .from('obras')
+          .delete()
+          .eq('id', id)
+          .eq('tenant_id', ECUAPLAC_TENANT_ID);
+        if (delMirrorErr) {
+          console.warn('Aviso al eliminar obra en espejo Supabase Mynext:', delMirrorErr.message);
+        }
         await this.addAuditLog('delete', `Elemento eliminado: «${itemTitle}»`);
       } catch (e) {
-        console.warn('Fallo al eliminar en InsForge:', e);
+        console.warn('Fallo al eliminar en Supabase Mynext:', e);
       }
     }
 
@@ -1202,40 +1231,100 @@ export class EcuaplacConnector {
   }
 
   /**
-   * Actualiza el perfil de José en InsForge
+   * Lee el perfil del usuario autenticado desde tenant_users (Supabase Mynext)
    */
-  async updateAdminProfile(name: string, avatarUrl?: string): Promise<boolean> {
+  async fetchAdminProfileOnline(userId?: string, email?: string): Promise<{ display_name?: string; avatar_url?: string } | null> {
+    try {
+      let query = insforge.database
+        .from('tenant_users')
+        .select('display_name, avatar_url')
+        .eq('tenant_id', ECUAPLAC_TENANT_ID);
+      if (userId) {
+        query = query.eq('user_id', userId);
+      } else if (email) {
+        query = query.eq('email', email);
+      } else {
+        return null;
+      }
+      const { data, error } = await query.limit(1);
+      if (!error && data && data.length > 0) {
+        return data[0];
+      }
+    } catch (e) {
+      console.warn('Error leyendo perfil admin en tenant_users:', e);
+    }
+    return null;
+  }
+
+  /**
+   * Actualiza el perfil del administrador en tenant_users (Supabase Mynext)
+   */
+  async updateAdminProfile(name: string, avatarUrl?: string, userId?: string, email?: string): Promise<boolean> {
     try {
       const payload: Record<string, string> = { display_name: name };
       if (avatarUrl) payload.avatar_url = avatarUrl;
 
-      const { error } = await insforge.database
+      let query = insforge.database
         .from('tenant_users')
         .update(payload)
-        .eq('tenant_id', ECUAPLAC_TENANT_ID)
-        .eq('email', 'ecuaplacbyjyg@gmail.com');
+        .eq('tenant_id', ECUAPLAC_TENANT_ID);
+      if (userId) {
+        query = query.eq('user_id', userId);
+      } else {
+        query = query.eq('email', email || 'ecuaplacbyjyg@gmail.com');
+      }
+
+      const { error } = await query;
 
       if (!error) {
         await this.addAuditLog('profile', `Perfil de administrador actualizado: "${name}"`);
         return true;
       }
+      console.warn('Error actualizando perfil en tenant_users:', error.message);
+      return false;
     } catch (e) {
-      console.warn('Fallo al actualizar perfil en InsForge:', e);
+      console.warn('Fallo al actualizar perfil en tenant_users:', e);
+      return false;
     }
-    return true;
   }
 
   /**
-   * Consulta la marca de tiempo oficial del último reset de logs para la app del cliente (José)
+   * Consulta la marca de tiempo oficial del último reset de logs para la app del cliente
    */
   async fetchClientLogsResetTimestamp(): Promise<string | null> {
     try {
-      // 1. Consultar el último registro de tipo 'security' en audit_logs de InsForge Cloud
+      // 1. Prioridad: marca de corte en tenant_documents (category = client_logs_reset)
+      const { data: docData, error: docErr } = await insforge.database
+        .from('tenant_documents')
+        .select('notes, updated_at')
+        .eq('tenant_id', ECUAPLAC_TENANT_ID)
+        .eq('category', 'client_logs_reset')
+        .order('updated_at', { ascending: false })
+        .limit(1);
+
+      if (!docErr && docData && docData.length > 0) {
+        let stamp: string | null = docData[0].updated_at || null;
+        try {
+          if (docData[0].notes) {
+            const parsed = JSON.parse(docData[0].notes);
+            if (parsed?.resetAt) stamp = parsed.resetAt;
+          }
+        } catch {}
+        if (stamp) {
+          try {
+            localStorage.setItem('ecuaplac_client_logs_reset_at', stamp);
+          } catch {}
+          return stamp;
+        }
+      }
+
+      // 2. Fallback: último registro client_logs_reset en audit_logs
       const { data, error } = await insforge.database
         .from('audit_logs')
         .select('created_at, details, action')
         .eq('tenant_id', ECUAPLAC_TENANT_ID)
         .eq('entity', 'security')
+        .eq('details->>type', 'client_logs_reset')
         .order('created_at', { ascending: false })
         .limit(1);
 
@@ -1250,10 +1339,10 @@ export class EcuaplacConnector {
         }
       }
     } catch (e) {
-      console.warn('Error consultando fecha de reset de logs en audit_logs:', e);
+      console.warn('Error consultando fecha de reset de logs:', e);
     }
 
-    // 2. Fallback de localStorage
+    // 3. Fallback de localStorage
     try {
       return localStorage.getItem('ecuaplac_client_logs_reset_at');
     } catch {}
@@ -1277,12 +1366,13 @@ export class EcuaplacConnector {
         note: 'Historial de la app cliente reinicializado a 0 movimientos',
       });
 
-      const { data: existing } = await insforge.database
+      const { data: existing, error: selErr } = await insforge.database
         .from('tenant_documents')
         .select('id')
         .eq('tenant_id', ECUAPLAC_TENANT_ID)
         .eq('category', 'client_logs_reset')
         .limit(1);
+      if (selErr) throw selErr;
 
       const payload = {
         tenant_id: ECUAPLAC_TENANT_ID,
@@ -1296,18 +1386,20 @@ export class EcuaplacConnector {
       };
 
       if (existing && existing.length > 0) {
-        await insforge.database
+        const { error: updErr } = await insforge.database
           .from('tenant_documents')
           .update(payload)
           .eq('id', existing[0].id);
+        if (updErr) throw updErr;
       } else {
-        await insforge.database
+        const { error: insErr } = await insforge.database
           .from('tenant_documents')
           .insert([{ ...payload, created_at: nowIso }]);
+        if (insErr) throw insErr;
       }
 
       // 2. Insertar un log forense inmutable en audit_logs para el panel SuperAdmin
-      await insforge.database.from('audit_logs').insert([
+      const { error: logErr } = await insforge.database.from('audit_logs').insert([
         {
           tenant_id: ECUAPLAC_TENANT_ID,
           user_email: adminUserEmail,
@@ -1318,11 +1410,12 @@ export class EcuaplacConnector {
             actor: 'Musa (SuperAdmin)',
             reset_at: nowIso,
             source: 'admin_portal',
-            note: 'App de José inicializada a 0 movimientos · Trazabilidad activa a partir de hoy',
+            note: 'App de cliente inicializada a 0 movimientos · Trazabilidad activa a partir de hoy',
           },
           created_at: nowIso,
         },
       ]);
+      if (logErr) throw logErr;
 
       // 3. Almacenamiento local para respuesta instantánea
       try {
@@ -1365,8 +1458,8 @@ export class EcuaplacConnector {
         .eq('tenant_id', ECUAPLAC_TENANT_ID);
 
       if (options.forClient) {
-        // Excluir registros de seguridad interna del superadmin
-        query = query.neq('entity', 'security');
+        // Excluir registros de seguridad interna y cron diario de Cloudflare RUM
+        query = query.not('entity', 'in', '("security","cloudflare_rum")');
         // Si hay una fecha de corte de reset, traer únicamente los movimientos estrictamente posteriores
         if (sinceDate) {
           query = query.gt('created_at', sinceDate);
@@ -1388,12 +1481,12 @@ export class EcuaplacConnector {
           created_at: d.created_at || new Date().toISOString(),
           time: formatLogTime(d.created_at || new Date().toISOString()),
         }));
-        return { logs, totalCount: typeof count === 'number' ? count : logs.length, resetAt };
+        return { logs, totalCount: typeof count === 'number' ? count : logs.length, resetAt, ok: true };
       }
     } catch (e) {
-      console.warn('Error al consultar logs en InsForge:', e);
+      console.warn('Error al consultar logs en Supabase:', e);
     }
-    return { logs: [], totalCount: 0 };
+    return { logs: [], totalCount: 0, ok: false };
   }
 
   /**
@@ -1486,7 +1579,7 @@ export class EcuaplacConnector {
     } catch (e) {
       console.warn('Error consultando versión en InsForge:', e);
     }
-    return '2.0.0';
+    return '3.1.3';
   }
 
   /**
@@ -1509,7 +1602,7 @@ export class EcuaplacConnector {
   /**
    * Consulta documentos y facturas en tiempo real desde InsForge Backend
    */
-  async fetchDocumentsOnline(): Promise<any[]> {
+  async fetchDocumentsOnline(): Promise<any[] | null> {
     try {
       const { data, error } = await insforge.database
         .from('tenant_documents')
@@ -1517,13 +1610,21 @@ export class EcuaplacConnector {
         .eq('tenant_id', ECUAPLAC_TENANT_ID)
         .order('created_at', { ascending: false });
 
-      if (!error && data && data.length > 0) {
+      if (error) {
+        console.warn('Error cargando documentos de Supabase:', error.message);
+        return null;
+      }
+
+      if (Array.isArray(data)) {
         return data
           .filter(
             (d: any) =>
               d.category !== 'mynext_care' &&
               d.doc_type !== 'mynext_care' &&
-              d.doc_number !== 'MYNEXT-CARE'
+              d.doc_number !== 'MYNEXT-CARE' &&
+              d.category !== 'client_logs_reset' &&
+              d.doc_type !== 'client_logs_reset' &&
+              d.doc_number !== 'RESET-LOGS'
           )
           .map((d: any) => ({
           id: d.id,
@@ -1544,10 +1645,11 @@ export class EcuaplacConnector {
           isCustomUpload: true,
         }));
       }
+      return [];
     } catch (e) {
-      console.warn('Error cargando documentos de InsForge:', e);
+      console.warn('Error cargando documentos de Supabase:', e);
+      return null;
     }
-    return [];
   }
 
   /**
@@ -1631,12 +1733,12 @@ export class EcuaplacConnector {
     try {
       const { data: uploadData, error } = await insforge.storage
         .from('tenants-media')
-        .upload(insforgePath, file as File);
+        .upload(insforgePath, file as File, { contentType: 'application/pdf', upsert: true });
       if (!error) {
         if ((uploadData as any)?.url) {
           publicUrl = (uploadData as any).url;
         } else {
-          const resolvedKey = (uploadData as any)?.key || insforgePath;
+          const resolvedKey = (uploadData as any)?.path || (uploadData as any)?.key || insforgePath;
           const { data } = insforge.storage.from('tenants-media').getPublicUrl(resolvedKey);
           if (data?.publicUrl) {
             publicUrl = data.publicUrl;
@@ -1715,6 +1817,7 @@ export class EcuaplacConnector {
           lastMaintenanceDesc: meta.lastMaintenanceDesc,
           installedVersion: meta.installedVersion,
           status: row.status || 'active',
+          slaStatus: meta.slaStatus || (['optimal', 'attention', 'critical'].includes(row.status) ? row.status : 'optimal'),
           pdfUrl: row.file_url || meta.pdfUrl || '',
           pdfName: row.name || meta.pdfName || '',
           pdfSize: row.file_size || meta.pdfSize || '',
@@ -1738,6 +1841,7 @@ export class EcuaplacConnector {
     lastMaintenanceDesc?: string;
     installedVersion?: string;
     status?: string;
+    slaStatus?: string;
     pdfUrl?: string;
     pdfName?: string;
     pdfSize?: string;
@@ -1750,6 +1854,7 @@ export class EcuaplacConnector {
         lastMaintenanceDate: care.lastMaintenanceDate || '',
         lastMaintenanceDesc: care.lastMaintenanceDesc || '',
         installedVersion: care.installedVersion || '3.1.3',
+        slaStatus: care.slaStatus || care.status || 'optimal',
         pdfUploadDate: care.pdfUploadDate || '',
       });
 
