@@ -1,10 +1,10 @@
 {
   "30d": {
     "period": "30d",
-    "periodLabel": "Diciembre 2026 (31 días)",
-    "totalVisits": 10,
-    "uniqueVisitors": 10,
-    "pageViews": 10,
+    "periodLabel": "Diciembre 2026 (Cierre Oficial)",
+    "totalVisits": 0,
+    "uniqueVisitors": 0,
+    "pageViews": 0,
     "avgLoadTime": "0.65s",
     "uptime": "100%",
     "edgeHitRatio": "98.2%",
@@ -12,29 +12,29 @@
     "trendPercentage": "+15.4%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-31T16:08:01.596Z",
+    "updatedAt": "2027-01-01T16:28:42.753Z",
     "closingInfo": {
       "type": "official_month_close",
       "closedMonth": {
-        "name": "Noviembre 2026",
-        "visits": 10,
-        "pageViews": 10,
-        "period": "2026-11-01 al 2026-11-30"
-      },
-      "currentMonth": {
         "name": "Diciembre 2026",
         "visits": 0,
         "pageViews": 0,
         "period": "2026-12-01 al 2026-12-31"
+      },
+      "currentMonth": {
+        "name": "Enero 2027",
+        "visits": 0,
+        "pageViews": 0,
+        "period": "2027-01-01 al 2027-01-01"
       }
     }
   },
   "3m": {
     "period": "3m",
     "periodLabel": "Últimos 3 meses",
-    "totalVisits": 100,
-    "uniqueVisitors": 100,
-    "pageViews": 130,
+    "totalVisits": 10,
+    "uniqueVisitors": 10,
+    "pageViews": 10,
     "avgLoadTime": "0.68s",
     "uptime": "99.99%",
     "edgeHitRatio": "97.5%",
@@ -42,6 +42,6 @@
     "trendPercentage": "+28.6%",
     "isPositiveTrend": true,
     "status": "optimal",
-    "updatedAt": "2026-12-31T16:08:01.596Z"
+    "updatedAt": "2027-01-01T16:28:42.753Z"
   }
 }
